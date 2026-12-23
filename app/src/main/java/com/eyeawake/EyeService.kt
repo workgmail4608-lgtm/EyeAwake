@@ -5,11 +5,13 @@ import android.app.NotificationChannel
 import android.app.NotificationManager
 import android.app.PendingIntent
 import android.content.BroadcastReceiver
+import android.content.ComponentName
 import android.content.Context
 import android.content.Intent
 import android.content.IntentFilter
 import android.hardware.display.DisplayManager
 import android.os.PowerManager
+import android.service.quicksettings.TileService
 import android.util.Log
 import android.view.Display
 import androidx.camera.core.CameraSelector
@@ -26,7 +28,7 @@ import kotlin.math.abs
 
 class EyeService : LifecycleService() {
 
-    private var monitoringEnabled = true
+    private var monitoringEnabled = false
     private lateinit var power: PowerManager
     private lateinit var wakeLock: PowerManager.WakeLock
     private var provider: ProcessCameraProvider? = null
@@ -49,9 +51,11 @@ class EyeService : LifecycleService() {
     @Suppress("DEPRECATION")
     override fun onCreate() {
         super.onCreate()
+        monitoringEnabled = getSharedPreferences(PREFERENCES, MODE_PRIVATE)
+            .getBoolean(KEY_MONITORING_ENABLED, false)
         val manager = getSystemService(NotificationManager::class.java)
         manager.createNotificationChannel(
-            NotificationChannel("eye", "EyeAwake", NotificationManager.IMPORTANCE_LOW)
+            NotificationChannel(CHANNEL_ID, "EyeAwake", NotificationManager.IMPORTANCE_LOW)
         )
         startForeground(NOTIFICATION_ID, buildNotification())
 
@@ -67,17 +71,31 @@ class EyeService : LifecycleService() {
             addAction(Intent.ACTION_SCREEN_ON)
             addAction(Intent.ACTION_SCREEN_OFF)
         })
-        if (power.isInteractive) startCamera()
+        if (monitoringEnabled && power.isInteractive) startCamera()
     }
 
     override fun onStartCommand(intent: Intent?, flags: Int, startId: Int): Int {
-        if (intent?.action == ACTION_TOGGLE) {
-            monitoringEnabled = !monitoringEnabled
-            if (monitoringEnabled && power.isInteractive) startCamera() else stopCamera()
-            getSystemService(NotificationManager::class.java)
-                .notify(NOTIFICATION_ID, buildNotification())
+        when (intent?.action) {
+            ACTION_TOGGLE -> setMonitoringEnabled(!monitoringEnabled)
+            ACTION_SET_ENABLED -> setMonitoringEnabled(
+                intent.getBooleanExtra(EXTRA_ENABLED, false)
+            )
         }
         return super.onStartCommand(intent, flags, startId)
+    }
+
+    private fun setMonitoringEnabled(enabled: Boolean) {
+        monitoringEnabled = enabled
+        getSharedPreferences(PREFERENCES, MODE_PRIVATE).edit()
+            .putBoolean(KEY_MONITORING_ENABLED, enabled)
+            .apply()
+        if (enabled && power.isInteractive) startCamera() else stopCamera()
+        getSystemService(NotificationManager::class.java)
+            .notify(NOTIFICATION_ID, buildNotification())
+        TileService.requestListeningState(
+            this,
+            ComponentName(this, EyeQuickSettingsTileService::class.java)
+        )
     }
 
     private fun buildNotification(): Notification {
@@ -156,14 +174,25 @@ class EyeService : LifecycleService() {
     }
 
     override fun onDestroy() {
+        getSharedPreferences(PREFERENCES, MODE_PRIVATE).edit()
+            .putBoolean(KEY_MONITORING_ENABLED, false)
+            .apply()
+        TileService.requestListeningState(
+            this,
+            ComponentName(this, EyeQuickSettingsTileService::class.java)
+        )
         unregisterReceiver(screenReceiver)
         stopCamera()
         detector.close()
         super.onDestroy()
     }
 
-    private companion object {
+    companion object {
         const val ACTION_TOGGLE = "com.eyeawake.action.TOGGLE"
+        const val ACTION_SET_ENABLED = "com.eyeawake.action.SET_ENABLED"
+        const val EXTRA_ENABLED = "com.eyeawake.extra.ENABLED"
+        const val PREFERENCES = "eyeawake"
+        const val KEY_MONITORING_ENABLED = "monitoring_enabled"
         const val CHANNEL_ID = "eye"
         const val NOTIFICATION_ID = 1
     }
