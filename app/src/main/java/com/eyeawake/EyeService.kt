@@ -3,6 +3,7 @@ package com.eyeawake
 import android.app.Notification
 import android.app.NotificationChannel
 import android.app.NotificationManager
+import android.app.PendingIntent
 import android.content.BroadcastReceiver
 import android.content.Context
 import android.content.Intent
@@ -25,6 +26,7 @@ import kotlin.math.abs
 
 class EyeService : LifecycleService() {
 
+    private var monitoringEnabled = true
     private lateinit var power: PowerManager
     private lateinit var wakeLock: PowerManager.WakeLock
     private var provider: ProcessCameraProvider? = null
@@ -39,7 +41,8 @@ class EyeService : LifecycleService() {
     // Camera runs only while the screen is on, to save battery.
     private val screenReceiver = object : BroadcastReceiver() {
         override fun onReceive(context: Context, intent: Intent) {
-            if (intent.action == Intent.ACTION_SCREEN_ON) startCamera() else stopCamera()
+            if (intent.action == Intent.ACTION_SCREEN_ON && monitoringEnabled) startCamera()
+            else stopCamera()
         }
     }
 
@@ -50,13 +53,7 @@ class EyeService : LifecycleService() {
         manager.createNotificationChannel(
             NotificationChannel("eye", "EyeAwake", NotificationManager.IMPORTANCE_LOW)
         )
-        startForeground(
-            1,
-            Notification.Builder(this, "eye")
-                .setSmallIcon(android.R.drawable.ic_menu_view)
-                .setContentTitle("EyeAwake is running")
-                .build()
-        )
+        startForeground(NOTIFICATION_ID, buildNotification())
 
         power = getSystemService(PowerManager::class.java)
         // ON_AFTER_RELEASE restarts the normal screen timeout when we let go.
@@ -71,6 +68,35 @@ class EyeService : LifecycleService() {
             addAction(Intent.ACTION_SCREEN_OFF)
         })
         if (power.isInteractive) startCamera()
+    }
+
+    override fun onStartCommand(intent: Intent?, flags: Int, startId: Int): Int {
+        if (intent?.action == ACTION_TOGGLE) {
+            monitoringEnabled = !monitoringEnabled
+            if (monitoringEnabled && power.isInteractive) startCamera() else stopCamera()
+            getSystemService(NotificationManager::class.java)
+                .notify(NOTIFICATION_ID, buildNotification())
+        }
+        return super.onStartCommand(intent, flags, startId)
+    }
+
+    private fun buildNotification(): Notification {
+        val toggleIntent = PendingIntent.getService(
+            this,
+            0,
+            Intent(this, EyeService::class.java).setAction(ACTION_TOGGLE),
+            PendingIntent.FLAG_UPDATE_CURRENT or PendingIntent.FLAG_IMMUTABLE
+        )
+        return Notification.Builder(this, CHANNEL_ID)
+            .setSmallIcon(android.R.drawable.ic_menu_view)
+            .setContentTitle(if (monitoringEnabled) "EyeAwake is running" else "EyeAwake is paused")
+            .setOngoing(true)
+            .addAction(
+                android.R.drawable.ic_media_pause,
+                if (monitoringEnabled) "Pause monitoring" else "Resume monitoring",
+                toggleIntent
+            )
+            .build()
     }
 
     private fun startCamera() {
@@ -134,5 +160,11 @@ class EyeService : LifecycleService() {
         stopCamera()
         detector.close()
         super.onDestroy()
+    }
+
+    private companion object {
+        const val ACTION_TOGGLE = "com.eyeawake.action.TOGGLE"
+        const val CHANNEL_ID = "eye"
+        const val NOTIFICATION_ID = 1
     }
 }
